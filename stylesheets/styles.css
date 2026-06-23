@@ -552,7 +552,9 @@ button:disabled {
 }
 
 .moon-panel,
-.outlook {
+.best-viewing,
+.outlook,
+.nightly-forecast {
     text-align: left;
 }
 
@@ -565,7 +567,9 @@ button:disabled {
 }
 
 .moon-panel h2,
-.outlook h2 {
+.best-viewing h2,
+.outlook h2,
+.nightly-forecast h2 {
     margin: 0 0 4px;
     color: var(--muted);
     font-size: 0.78rem;
@@ -632,15 +636,74 @@ button:disabled {
     border-radius: 50%;
 }
 
-.outlook {
+.best-viewing,
+.outlook,
+.nightly-forecast {
     padding-top: 16px;
     border-top: 1px solid var(--border);
+}
+
+.best-viewing[hidden],
+.nightly-forecast[hidden] {
+    display: none;
+}
+
+.best-viewing-time {
+    color: var(--text);
+    font-size: 1.2rem;
+    font-weight: 560;
+}
+
+.best-viewing-summary {
+    margin-top: 3px;
+    color: var(--muted);
+    font-size: 0.92rem;
 }
 
 .outlook p {
     color: var(--text);
     font-size: 1rem;
     line-height: 1.65;
+}
+
+.nightly-forecast-list {
+    display: grid;
+    gap: 10px;
+    margin-top: 10px;
+}
+
+.nightly-forecast-row {
+    display: grid;
+    grid-template-columns: minmax(86px, 1fr) auto minmax(70px, 0.8fr);
+    align-items: center;
+    gap: 12px;
+    color: var(--text);
+    font-size: 0.94rem;
+}
+
+.nightly-label {
+    color: var(--text);
+    font-weight: 560;
+}
+
+.nightly-stars {
+    display: flex;
+    gap: 5px;
+}
+
+.nightly-stars .star-mark {
+    width: 14px;
+    flex: 0 0 auto;
+    filter: drop-shadow(0 0 5px rgba(159, 212, 255, 0.12));
+}
+
+.nightly-stars .star-mark.active {
+    filter: drop-shadow(0 0 6px rgba(255, 219, 135, 0.44));
+}
+
+.nightly-summary {
+    color: var(--muted);
+    text-align: right;
 }
 
 .change-location,
@@ -717,8 +780,22 @@ a:hover {
     }
 
     .moon-panel,
-    .outlook {
+    .best-viewing,
+    .outlook,
+    .nightly-forecast {
         grid-column: 1 / -1;
+    }
+}
+
+@media (max-width: 480px) {
+    .nightly-forecast-row {
+        grid-template-columns: minmax(78px, 1fr) auto;
+        gap: 8px 10px;
+    }
+
+    .nightly-summary {
+        grid-column: 1 / -1;
+        text-align: left;
     }
 }
 
