@@ -17,11 +17,20 @@ const resultFields = {
   location: document.querySelector("#location"),
   moonIcon: document.querySelector("#moon-icon"),
   moonPhase: document.querySelector("#moon-phase"),
+  bestViewingPanel: document.querySelector("#best-viewing-panel"),
+  bestViewingTime: document.querySelector("#best-viewing-time"),
+  bestViewingSummary: document.querySelector("#best-viewing-summary"),
   commentary: document.querySelector("#forecast-commentary")
+};
+
+const nightlyForecastFields = {
+  panel: document.querySelector("#nightly-forecast-panel"),
+  list: document.querySelector("#nightly-forecast-list")
 };
 
 const STORAGE_KEY = "stargazingScore.lastPostcode";
 const POSTCODE_PATTERN = /^[A-Z]{1,2}\d[A-Z\d]?\s?\d[A-Z]{2}$/i;
+const FORECAST_TIMEZONE = "Europe/London";
 let hasSuccessfulForecast = false;
 let currentForecastPath = "/";
 
@@ -165,8 +174,8 @@ async function fetchTonightWeather(latitude, longitude) {
     latitude,
     longitude,
     hourly: "cloud_cover,relative_humidity_2m,visibility",
-    forecast_days: "2",
-    timezone: "Europe/London"
+    forecast_days: "4",
+    timezone: FORECAST_TIMEZONE
   });
 
   const response = await fetch(`https://api.open-meteo.com/v1/forecast?${params.toString()}`);
@@ -176,42 +185,25 @@ async function fetchTonightWeather(latitude, longitude) {
   }
 
   const data = await response.json();
-  const tonight = getTonightHourlyData(data.hourly);
+  const hourlyData = normaliseHourlyData(data.hourly);
+  const tonight = getTonightHourlyData(hourlyData);
 
   if (!tonight) {
     throw new Error("Tonight's weather data is unavailable for this postcode.");
   }
 
-  return tonight;
+  return {
+    ...tonight,
+    hourlyData
+  };
 }
 
 function getTonightHourlyData(hourly) {
-  if (!hourly || !Array.isArray(hourly.time)) {
+  if (!Array.isArray(hourly)) {
     return null;
   }
 
-  const now = new Date();
-  const today = formatDate(now);
-  const tomorrow = formatDate(new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1));
-
-  const hours = hourly.time
-    .map((time, index) => ({
-      time,
-      cloudCover: hourly.cloud_cover?.[index],
-      humidity: hourly.relative_humidity_2m?.[index],
-      visibilityMetres: hourly.visibility?.[index]
-    }))
-    .filter((entry) => {
-      const hour = Number(entry.time.slice(11, 13));
-      const isTonight = entry.time.startsWith(today) && hour >= 20;
-      const isEarlyMorning = entry.time.startsWith(tomorrow) && hour <= 2;
-      return isTonight || isEarlyMorning;
-    })
-    .filter((entry) => (
-      typeof entry.cloudCover === "number" &&
-      typeof entry.humidity === "number" &&
-      typeof entry.visibilityMetres === "number"
-    ));
+  const hours = getNightWindowEntries(hourly, getTodayDateString());
 
   if (hours.length === 0) {
     return null;
@@ -222,6 +214,28 @@ function getTonightHourlyData(hourly) {
     humidity: average(hours.map((entry) => entry.humidity)),
     visibilityMetres: average(hours.map((entry) => entry.visibilityMetres))
   };
+}
+
+function normaliseHourlyData(hourly) {
+  if (!hourly || !Array.isArray(hourly.time)) {
+    return [];
+  }
+
+  return hourly.time
+    .map((time, index) => ({
+      time,
+      date: time.slice(0, 10),
+      hour: Number(time.slice(11, 13)),
+      cloudCover: hourly.cloud_cover?.[index],
+      humidity: hourly.relative_humidity_2m?.[index],
+      visibilityMetres: hourly.visibility?.[index]
+    }))
+    .filter((entry) => (
+      Number.isInteger(entry.hour) &&
+      typeof entry.cloudCover === "number" &&
+      typeof entry.humidity === "number" &&
+      typeof entry.visibilityMetres === "number"
+    ));
 }
 
 function calculateStargazingScore(weatherData) {
@@ -242,6 +256,175 @@ function calculateStargazingScore(weatherData) {
   };
 }
 
+function getBestViewingWindow(hourlyData) {
+  if (!Array.isArray(hourlyData) || hourlyData.length === 0) {
+    return null;
+  }
+
+  const tonight = getTodayDateString();
+  const nightHours = getNightWindowEntries(hourlyData, tonight)
+    .map((entry) => ({
+      ...entry,
+      score: calculateHourlyStargazingScore(entry, tonight)
+    }));
+
+  if (nightHours.length === 0) {
+    return null;
+  }
+
+  const viableHours = nightHours.filter((entry) => entry.score >= 50);
+
+  if (viableHours.length === 0) {
+    return {
+      start: "",
+      end: "",
+      score: Math.round(average(nightHours.map((entry) => entry.score))),
+      summary: "No clear window tonight."
+    };
+  }
+
+  const windows = [];
+  let currentWindow = [];
+
+  viableHours.forEach((entry) => {
+    const previous = currentWindow[currentWindow.length - 1];
+
+    if (previous && getHourOffset(entry, tonight) !== getHourOffset(previous, tonight) + 1) {
+      windows.push(currentWindow);
+      currentWindow = [];
+    }
+
+    currentWindow.push(entry);
+  });
+
+  if (currentWindow.length > 0) {
+    windows.push(currentWindow);
+  }
+
+  const bestWindow = windows
+    .map((windowHours) => ({
+      hours: windowHours,
+      score: Math.round(average(windowHours.map((entry) => entry.score)))
+    }))
+    .sort((a, b) => b.score - a.score || b.hours.length - a.hours.length)[0];
+
+  if (!bestWindow || bestWindow.score < 55) {
+    return {
+      start: "",
+      end: "",
+      score: bestWindow?.score || 0,
+      summary: "No clear window tonight."
+    };
+  }
+
+  const firstHour = bestWindow.hours[0];
+  const lastHour = bestWindow.hours[bestWindow.hours.length - 1];
+  const endHour = (lastHour.hour + 1) % 24;
+
+  return {
+    start: formatHour(firstHour.hour),
+    end: formatHour(endHour),
+    score: bestWindow.score,
+    summary: createBestViewingSummary(bestWindow.hours, tonight)
+  };
+}
+
+function calculateNightlyForecasts(hourlyData) {
+  if (!Array.isArray(hourlyData) || hourlyData.length === 0) {
+    return [];
+  }
+
+  const today = getTodayDateString();
+
+  return [0, 1, 2]
+    .map((offset) => {
+      const date = addDaysToDateString(today, offset);
+      const hours = getNightWindowEntries(hourlyData, date);
+
+      if (hours.length === 0) {
+        return null;
+      }
+
+      const score = Math.round(average(
+        hours.map((entry) => calculateHourlyStargazingScore(entry, date))
+      ));
+
+      return {
+        label: getNightForecastLabel(date, offset),
+        date,
+        score,
+        rating: scoreToRating(score),
+        summary: scoreToShortSummary(score)
+      };
+    })
+    .filter(Boolean);
+}
+
+function calculateHourlyStargazingScore(entry, nightDate) {
+  const cloudScore = 100 - clamp(entry.cloudCover, 0, 100);
+  const visibilityScore = clamp(entry.visibilityMetres / 100, 0, 100);
+  const humidityScore = 100 - clamp(entry.humidity, 0, 100);
+  const moonScore = 100 - Math.round(calculateMoonPhase(parseDateString(nightDate)).illumination * 100);
+
+  return Math.round(
+    (cloudScore * 0.55) +
+    (visibilityScore * 0.25) +
+    (humidityScore * 0.15) +
+    (moonScore * 0.05)
+  );
+}
+
+function getNightWindowEntries(hourlyData, date) {
+  const nextDate = addDaysToDateString(date, 1);
+
+  return hourlyData
+    .filter((entry) => {
+      const isEvening = entry.date === date && entry.hour >= 21;
+      const isEarlyMorning = entry.date === nextDate && entry.hour < 3;
+      return isEvening || isEarlyMorning;
+    })
+    .sort((a, b) => getHourOffset(a, date) - getHourOffset(b, date));
+}
+
+function getHourOffset(entry, startDate) {
+  if (entry.date === startDate) {
+    return entry.hour;
+  }
+
+  return entry.hour + 24;
+}
+
+function createBestViewingSummary(hours, nightDate) {
+  const firstOffset = getHourOffset(hours[0], nightDate);
+  const lastOffset = getHourOffset(hours[hours.length - 1], nightDate);
+  const midPoint = (firstOffset + lastOffset) / 2;
+
+  if (midPoint < 23) {
+    return "Best conditions are expected late evening.";
+  }
+
+  if (midPoint < 25) {
+    return "Best conditions are expected around midnight.";
+  }
+
+  return "Best conditions are expected after midnight.";
+}
+
+function getNightForecastLabel(date, offset) {
+  if (offset === 0) {
+    return "Tonight";
+  }
+
+  if (offset === 1) {
+    return "Tomorrow";
+  }
+
+  return new Intl.DateTimeFormat("en-GB", {
+    weekday: "long",
+    timeZone: FORECAST_TIMEZONE
+  }).format(parseDateString(date));
+}
+
 function scoreToRating(score) {
   if (score >= 90) return 5;
   if (score >= 70) return 4;
@@ -260,6 +443,8 @@ function scoreToSummary(score) {
 
 function renderResult(postcode, weatherData, stargazing) {
   const moon = calculateMoonPhase(new Date());
+  const bestViewingWindow = getBestViewingWindow(weatherData.hourlyData);
+  const nightlyForecasts = calculateNightlyForecasts(weatherData.hourlyData);
 
   resultFields.planet.className = `score-planet rating-${stargazing.rating}`;
   resultFields.stars.innerHTML = renderStars(stargazing.rating);
@@ -270,8 +455,50 @@ function renderResult(postcode, weatherData, stargazing) {
   resultFields.moonIcon.className = `moon-icon moon-phase-${moon.phaseIndex}`;
   resultFields.moonIcon.setAttribute("aria-label", moon.name);
   resultFields.moonPhase.textContent = moon.name;
+  renderBestViewingWindow(bestViewingWindow);
   resultFields.commentary.textContent = createForecastCommentary(weatherData, stargazing.score);
+  renderNightlyForecasts(nightlyForecasts);
   result.hidden = false;
+}
+
+function renderBestViewingWindow(window) {
+  if (!window) {
+    resultFields.bestViewingPanel.hidden = true;
+    return;
+  }
+
+  resultFields.bestViewingPanel.hidden = false;
+
+  if (!window.start || !window.end || window.score < 55) {
+    resultFields.bestViewingTime.textContent = "No clear window tonight";
+    resultFields.bestViewingSummary.textContent = "";
+    return;
+  }
+
+  resultFields.bestViewingTime.textContent = `${window.start} - ${window.end}`;
+  resultFields.bestViewingSummary.textContent = window.summary;
+}
+
+function renderNightlyForecasts(forecasts) {
+  if (!Array.isArray(forecasts) || forecasts.length === 0) {
+    nightlyForecastFields.panel.hidden = true;
+    nightlyForecastFields.list.innerHTML = "";
+    return;
+  }
+
+  nightlyForecastFields.panel.hidden = false;
+  nightlyForecastFields.list.innerHTML = forecasts
+    .map((forecast) => `
+      <div class="nightly-forecast-row">
+        <span class="nightly-label">${forecast.label}</span>
+        <span
+          class="nightly-stars"
+          aria-label="${forecast.rating} out of 5 stars"
+        >${renderStars(forecast.rating)}</span>
+        <span class="nightly-summary">${forecast.summary}</span>
+      </div>
+    `)
+    .join("");
 }
 
 function scoreToShortSummary(score) {
@@ -366,11 +593,36 @@ function clamp(value, min, max) {
   return Math.min(Math.max(value, min), max);
 }
 
-function formatDate(date) {
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, "0");
-  const day = String(date.getDate()).padStart(2, "0");
-  return `${year}-${month}-${day}`;
+function getTodayDateString() {
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: FORECAST_TIMEZONE,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit"
+  }).formatToParts(new Date());
+
+  const dateParts = Object.fromEntries(
+    parts
+      .filter((part) => part.type !== "literal")
+      .map((part) => [part.type, part.value])
+  );
+
+  return `${dateParts.year}-${dateParts.month}-${dateParts.day}`;
+}
+
+function addDaysToDateString(date, days) {
+  const nextDate = parseDateString(date);
+  nextDate.setUTCDate(nextDate.getUTCDate() + days);
+  return nextDate.toISOString().slice(0, 10);
+}
+
+function parseDateString(date) {
+  const [year, month, day] = date.split("-").map(Number);
+  return new Date(Date.UTC(year, month - 1, day, 12));
+}
+
+function formatHour(hour) {
+  return `${String(hour).padStart(2, "0")}:00`;
 }
 
 function showMessage(text) {
